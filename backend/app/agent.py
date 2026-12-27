@@ -89,6 +89,8 @@ class DriverAgent:
             raise AgentError(f"The model chose {decision.action}, which is not allowed.")
 
         decision.message = decision.message[:MAX_MESSAGE_LENGTH]
+        if _is_repeated(decision.message, ride):
+            return fallback_decision(ride)
         return decision
 
     async def _post(self, path: str, body: dict, **request_options: float) -> dict:
@@ -134,6 +136,13 @@ def fallback_decision(ride: Ride) -> Decision:
     return Decision(action=action, message=messages[action])
 
 
+def _is_repeated(text: str, ride: Ride) -> bool:
+    """Find old news. The same answer is fine when the passenger asks again."""
+    return not ride.waits_for_reply and any(
+        message.sender is Role.DRIVER and message.text == text for message in ride.messages
+    )
+
+
 def _allowed_languages(ride: Ride) -> list[str]:
     """Use English until the passenger writes something."""
     passenger_wrote = any(message.sender is Role.PASSENGER for message in ride.messages)
@@ -162,8 +171,14 @@ def _describe(ride: Ride, motion: Motion | None) -> str:
         task = "Answer the last message from Emily, in the same language she used."
     elif ride.status is RideStatus.REQUESTED:
         task = (
-            "Accept or decline the ride. If you accept, tell Emily you are on your way. "
+            "Accept or decline the ride. If you accept, tell Emily you are on your way to pick "
+            f"her up at {ride.pickup.name}. "
             "If you decline, say sorry and that you cannot take this ride because it is too short."
+        )
+    elif ride.status is RideStatus.AT_PICKUP:
+        task = (
+            f"Welcome Emily to the car and say that the trip to {ride.dropoff.name} starts now. "
+            "Use the language of the chat."
         )
     elif ride.status is RideStatus.AT_DROPOFF:
         task = (
