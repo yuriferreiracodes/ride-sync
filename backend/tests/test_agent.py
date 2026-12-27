@@ -38,6 +38,24 @@ async def test_bad_answers_are_rejected(requested: Session, response: httpx.Resp
         await make_agent(response).decide(requested.ride, None)
 
 
+async def test_driver_does_not_repeat_a_message(requested: Session) -> None:
+    requested.add_message(Role.DRIVER, "On my way!")
+    requested.accept(now=0)
+    requested.arrive()
+    agent = make_agent(answer(action="start_trip", message="On my way!"))
+    decision = await agent.decide(requested.ride, None)
+    assert decision == fallback_decision(requested.ride)
+
+
+async def test_driver_can_repeat_an_answer(requested: Session) -> None:
+    requested.accept(now=0)
+    requested.add_message(Role.DRIVER, "Two minutes!")
+    requested.add_message(Role.PASSENGER, "How long?")
+    agent = make_agent(answer(action="keep_driving", message="Two minutes!"))
+    decision = await agent.decide(requested.ride, None)
+    assert decision.message == "Two minutes!"
+
+
 def test_driver_waits_only_when_the_passenger_wrote(requested: Session) -> None:
     requested.accept(now=0)
     requested.arrive()
