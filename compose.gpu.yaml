@@ -1,0 +1,4 @@
+# Runs the autopilot model on an NVIDIA GPU.
+services:
+  ollama:
+    gpus: all

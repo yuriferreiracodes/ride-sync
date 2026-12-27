@@ -1,0 +1,83 @@
+name: ride-sync
+
+services:
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:${APP_PORT:-5280}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  backend:
+    build:
+      context: ./backend
+      target: runtime
+    environment:
+      OSRM_URL: ${OSRM_URL:-https://router.project-osrm.org}
+      SIMULATION_SPEED: ${SIMULATION_SPEED:-10}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3:4b-instruct}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://localhost:8000/api/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  backend-tests:
+    profiles: [test]
+    build:
+      context: ./backend
+      target: test
+
+  ollama:
+    image: ollama/ollama:0.40.26
+    volumes:
+      - ollama-data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Downloads the autopilot model once, then stops.
+  ollama-model:
+    image: ollama/ollama:0.40.26
+    environment:
+      OLLAMA_HOST: ollama:11434
+    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-qwen3:4b-instruct}"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+  postgres:
+    image: postgis/postgis:17-3.5
+    environment:
+      POSTGRES_USER: ridesync
+      POSTGRES_PASSWORD: ridesync
+      POSTGRES_DB: ridesync
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./backend/db/init.sql:/docker-entrypoint-initdb.d/20-ridesync.sql:ro
+    healthcheck:
+      # Use TCP: during the first setup, Postgres only listens on a local socket.
+      test: ["CMD", "pg_isready", "-h", "localhost", "-U", "ridesync"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:8-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  postgres-data:
+  ollama-data:
