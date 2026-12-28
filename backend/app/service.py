@@ -7,7 +7,7 @@ from redis.exceptions import RedisError
 
 from app.agent import Action, AgentError, Decision, DriverAgent, fallback_decision
 from app.config import Settings
-from app.domain import Quote, RideError, Role, Session, calculate_fare_cents
+from app.domain import LogSource, Quote, RideError, Role, Session, calculate_fare_cents
 from app.messages import (
     AcceptRide,
     AutopilotEvent,
@@ -97,6 +97,7 @@ class RideService:
         async with self._store.lock(session_id):
             session = await self._load(session_id)
             await self._apply(session, role, command)
+            session.add_log(LogSource(role), _describe(command, session))
             await self._commit(session)
             self._sync_drive(session)
             self._sync_autopilot(session)
@@ -188,24 +189,50 @@ class RideService:
             await self._agent.warm_up()
             decision = await self._agent.decide(ride, ride.motion_at(time.time(), self._speed))
         except AgentError as error:
-            await self._execute(session.id, fallback_decision(ride))
+            await self._execute(session.id, fallback_decision(ride, str(error)))
             await self._report_model_unavailable(session.id, error)
             return
 
         await self._execute(session.id, decision)
         if decision.action is Action.WAIT:
             await asyncio.sleep(PICKUP_WAIT_SECONDS)
-            await self._execute(session.id, fallback_decision(ride))
+            await self._execute(session.id, fallback_decision(ride, "The wait is over."))
 
     async def _execute(self, session_id: UUID, decision: Decision) -> None:
         async with self._store.lock(session_id):
             session = await self._load(session_id)
             session.add_message(Role.DRIVER, decision.message)
+            session.add_log(LogSource.AI, decision.log)
             if command := COMMAND_BY_ACTION.get(decision.action):
                 await self._apply(session, Role.DRIVER, command)
             await self._commit(session)
             self._sync_drive(session)
 
     async def _report_model_unavailable(self, session_id: UUID, error: AgentError) -> None:
-        logger.warning("Autopilot uses basic rules for session %s: %s", session_id, error)
+        logger.warning(
+            "Autopilot uses basic rules for session %s: %s %r", session_id, error, error.__cause__
+        )
         await self._store.publish(session_id, AutopilotEvent(state="model_unavailable"))
+
+
+def _describe(command: Command, session: Session) -> str:
+    """Say in the log what a person did."""
+    match command:
+        case RequestRide():
+            return f"Requested a ride to {session.ride.dropoff.name}."
+        case CancelRide():
+            return "Cancelled the ride."
+        case RateRide(stars=stars):
+            return f"Rated the ride {stars} of 5."
+        case SetOnline(online=online):
+            return "Went online." if online else "Went offline."
+        case SetAutopilot(enabled=enabled):
+            return f"Turned {'on' if enabled else 'off'} the autopilot."
+        case SendMessage():
+            return "Sent a message."
+        case AcceptRide():
+            return "Accepted the ride."
+        case StartTrip():
+            return "Started the trip."
+        case CompleteTrip():
+            return "Completed the trip."

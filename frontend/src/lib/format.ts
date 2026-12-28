@@ -16,3 +16,7 @@ export function formatDistance(meters: number) {
   if (miles >= 0.1) return `${miles.toFixed(1)} mi`
   return `${Math.round((meters * FEET_PER_METER) / 10) * 10} ft`
 }
+
+export function formatTime(epochSeconds: number) {
+  return new Date(epochSeconds * 1000).toLocaleTimeString('en-GB')
+}

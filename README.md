@@ -50,6 +50,8 @@ Open <http://localhost:5280>.
 
 Turn on **Autopilot** in the driver app to let the AI play the driver. It accepts or declines rides, starts and completes trips, and answers the chat. The first time, the AI needs about a minute to load.
 
+The **Log** button shows what the passenger, the driver, and the AI do. For each AI decision, you see the action, the options, the time, and the tokens.
+
 Run the backend tests:
 
 ```bash

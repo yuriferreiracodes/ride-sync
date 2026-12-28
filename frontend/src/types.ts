@@ -53,6 +53,15 @@ export interface Ride extends Quote {
   messages: ChatMessage[]
 }
 
+export type LogSource = Role | 'ai' | 'ride'
+
+export interface LogEntry {
+  /** Seconds since 1970. */
+  at: number
+  source: LogSource
+  text: string
+}
+
 export interface Session {
   id: string
   passenger_place: Place
@@ -65,6 +74,7 @@ export interface Session {
     earnings_cents: number
   }
   ride: Ride | null
+  log: LogEntry[]
 }
 
 export interface Motion {

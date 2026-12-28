@@ -1,6 +1,7 @@
 """Ride rules. This module has no I/O, so every rule is easy to test."""
 
 from enum import StrEnum
+from time import time
 from typing import Self
 from uuid import UUID, uuid4
 
@@ -14,6 +15,8 @@ METERS_PER_MILE = 1609.344
 BASE_FARE_CENTS = 300
 FARE_CENTS_PER_MILE = 120
 FARE_CENTS_PER_MINUTE = 30
+
+MAX_LOG_ENTRIES = 50
 
 
 class RideError(Exception):
@@ -131,6 +134,19 @@ class Driver(BaseModel):
     earnings_cents: int = 0
 
 
+class LogSource(StrEnum):
+    PASSENGER = "passenger"
+    DRIVER = "driver"
+    AI = "ai"
+    RIDE = "ride"
+
+
+class LogEntry(BaseModel):
+    at: float = Field(default_factory=time)
+    source: LogSource
+    text: str
+
+
 class Session(BaseModel):
     """One simulation: one passenger, one driver, and their current ride."""
 
@@ -138,6 +154,7 @@ class Session(BaseModel):
     passenger_place: Place
     driver: Driver
     ride: Ride | None = None
+    log: list[LogEntry] = []
 
     @property
     def needs_autopilot(self) -> bool:
@@ -175,9 +192,13 @@ class Session(BaseModel):
         self.driver.location, self.driver.heading = locate_along(ride.active_route.path, 1.0)
         if ride.status is RideStatus.TO_PICKUP:
             ride.status = RideStatus.AT_PICKUP
+            self.add_log(LogSource.RIDE, f"The car arrived at the pickup, {ride.pickup.name}.")
         else:
             ride.status = RideStatus.AT_DROPOFF
             self.passenger_place = ride.dropoff
+            self.add_log(
+                LogSource.RIDE, f"The car arrived at the destination, {ride.dropoff.name}."
+            )
         ride.moving_since = None
 
     def complete_trip(self) -> None:
@@ -205,6 +226,9 @@ class Session(BaseModel):
         if self.ride is None or self.ride.status in FINISHED:
             raise RideError("The chat is closed.")
         self.ride.messages.append(ChatMessage(sender=sender, text=text))
+
+    def add_log(self, source: LogSource, text: str) -> None:
+        self.log = [*self.log, LogEntry(source=source, text=text)][-MAX_LOG_ENTRIES:]
 
     def ensure_no_active_ride(self) -> None:
         if self.ride and self.ride.status not in FINISHED:

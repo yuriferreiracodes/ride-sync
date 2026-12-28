@@ -5,6 +5,8 @@ import type { AutopilotState, Command, Motion, Role, ServerEvent, Session } from
 
 const RECONNECT_DELAY_MS = 1000
 
+export type RideSession = ReturnType<typeof useRideSession>
+
 /** Connects one app to the server and keeps its state up to date. */
 export function useRideSession(sessionId: string, role: Role) {
   const [session, setSession] = useState<Session | null>(null)

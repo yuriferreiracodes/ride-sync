@@ -6,6 +6,7 @@ The ride rules in `domain.py` still decide what can happen.
 
 import asyncio
 from enum import StrEnum
+from time import perf_counter
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
@@ -43,10 +44,15 @@ class Action(StrEnum):
     START = "start_trip"
     COMPLETE = "complete_trip"
 
+    @property
+    def label(self) -> str:
+        return self.replace("_", " ")
+
 
 class Decision(BaseModel):
     action: Action
     message: str = Field(min_length=1)
+    log: str = ""
 
 
 class DriverAgent:
@@ -70,6 +76,7 @@ class DriverAgent:
 
     async def decide(self, ride: Ride, motion: Motion | None) -> Decision:
         actions = allowed_actions(ride)
+        started_at = perf_counter()
         data = await self._post(
             "/api/chat",
             {
@@ -81,16 +88,24 @@ class DriverAgent:
                 "options": {"temperature": 0.4, "num_predict": 150},
             },
         )
+        seconds = perf_counter() - started_at
         try:
             decision = Decision.model_validate_json(data["message"]["content"])
         except (KeyError, ValidationError) as error:
             raise AgentError("The model gave an invalid answer.") from error
         if decision.action not in actions:
-            raise AgentError(f"The model chose {decision.action}, which is not allowed.")
+            raise AgentError(f"The model chose {decision.action.label}, which is not allowed.")
 
         decision.message = decision.message[:MAX_MESSAGE_LENGTH]
         if _is_repeated(decision.message, ride):
-            return fallback_decision(ride)
+            return fallback_decision(ride, "The model repeated an old message.")
+
+        options = ", ".join(action.label for action in actions)
+        read, written = data.get("prompt_eval_count", 0), data.get("eval_count", 0)
+        decision.log = (
+            f"Chose: {decision.action.label}. Options: {options}. "
+            f"{seconds:.1f} s, {read} tokens read, {written} written."
+        )
         return decision
 
     async def _post(self, path: str, body: dict, **request_options: float) -> dict:
@@ -106,7 +121,7 @@ class DriverAgent:
             response.raise_for_status()
             return response.json()
         except (httpx.HTTPError, ValueError) as error:
-            raise AgentError(f"Ollama is not available: {error!r}") from error
+            raise AgentError("The model is not available.") from error
 
 
 def allowed_actions(ride: Ride) -> list[Action]:
@@ -124,8 +139,8 @@ def allowed_actions(ride: Ride) -> list[Action]:
             return [Action.KEEP_DRIVING]
 
 
-def fallback_decision(ride: Ride) -> Decision:
-    """Keep the ride moving when the model is not available."""
+def fallback_decision(ride: Ride, reason: str) -> Decision:
+    """Keep the ride moving without the model."""
     action = allowed_actions(ride)[0]
     messages = {
         Action.ACCEPT: "Hi! I accepted your ride.",
@@ -133,7 +148,11 @@ def fallback_decision(ride: Ride) -> Decision:
         Action.START: "Let's go!",
         Action.COMPLETE: "We're here. Have a nice day!",
     }
-    return Decision(action=action, message=messages[action])
+    return Decision(
+        action=action,
+        message=messages[action],
+        log=f"{reason} Used the basic rule: {action.label}.",
+    )
 
 
 def _is_repeated(text: str, ride: Ride) -> bool:

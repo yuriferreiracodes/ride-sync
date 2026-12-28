@@ -1,6 +1,15 @@
 import pytest
 
-from app.domain import RideError, RideStatus, Role, Route, Session, calculate_fare_cents
+from app.domain import (
+    MAX_LOG_ENTRIES,
+    LogSource,
+    RideError,
+    RideStatus,
+    Role,
+    Route,
+    Session,
+    calculate_fare_cents,
+)
 from tests.conftest import HOME, WORK, make_route
 
 
@@ -99,3 +108,21 @@ def test_chat_closes_with_the_ride(requested: Session) -> None:
     requested.cancel(Role.PASSENGER, None)
     with pytest.raises(RideError):
         requested.add_message(Role.PASSENGER, "Hello")
+
+
+def test_arrivals_are_in_the_log(requested: Session) -> None:
+    requested.accept(now=0)
+    requested.arrive()
+    requested.start_trip(now=0)
+    requested.arrive()
+    assert [(entry.source, entry.text) for entry in requested.log] == [
+        (LogSource.RIDE, "The car arrived at the pickup, Home."),
+        (LogSource.RIDE, "The car arrived at the destination, Work."),
+    ]
+
+
+def test_log_keeps_only_the_newest_entries(session: Session) -> None:
+    for number in range(MAX_LOG_ENTRIES + 1):
+        session.add_log(LogSource.RIDE, str(number))
+    assert len(session.log) == MAX_LOG_ENTRIES
+    assert session.log[-1].text == str(MAX_LOG_ENTRIES)

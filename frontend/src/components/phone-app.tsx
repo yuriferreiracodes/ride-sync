@@ -2,9 +2,9 @@ import { Loader2 } from 'lucide-react'
 import { useEffect, useState, type ComponentType } from 'react'
 
 import { IPhone } from '@/components/iphone'
-import { useRideSession } from '@/hooks/use-ride-session'
+import type { RideSession } from '@/hooks/use-ride-session'
 import { cn } from '@/lib/utils'
-import type { AutopilotState, Command, Motion, Role, Session } from '@/types'
+import type { AutopilotState, Command, Motion, Session } from '@/types'
 
 const ERROR_VISIBLE_MS = 4000
 
@@ -17,15 +17,13 @@ export interface AppScreenProps {
 }
 
 interface PhoneAppProps {
-  sessionId: string
-  role: Role
+  rideSession: RideSession
   label: string
   Screen: ComponentType<AppScreenProps>
 }
 
-/** One phone with its own connection to the server. */
-export function PhoneApp({ sessionId, role, label, Screen }: PhoneAppProps) {
-  const { session, connected, ...screenProps } = useRideSession(sessionId, role)
+export function PhoneApp({ rideSession, label, Screen }: PhoneAppProps) {
+  const { session, connected, ...screenProps } = rideSession
 
   return (
     <div className="flex flex-col items-center gap-5">
