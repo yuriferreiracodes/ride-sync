@@ -6,11 +6,12 @@ The ride rules in `domain.py` still decide what can happen.
 
 import asyncio
 from enum import StrEnum
+from time import perf_counter
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
-from app.domain import Motion, Ride, RideStatus, Role
+from app.domain import DecisionDetails, LogEntry, LogSource, Motion, Ride, RideStatus, Role
 
 PERSONA = """\
 You are Marcus Reed, a friendly and calm driver in Miami.
@@ -47,6 +48,8 @@ class Action(StrEnum):
 class Decision(BaseModel):
     action: Action
     message: str = Field(min_length=1)
+    details: DecisionDetails | None = None
+    fallback_reason: str = ""
 
 
 class DriverAgent:
@@ -70,6 +73,7 @@ class DriverAgent:
 
     async def decide(self, ride: Ride, motion: Motion | None) -> Decision:
         actions = allowed_actions(ride)
+        started_at = perf_counter()
         data = await self._post(
             "/api/chat",
             {
@@ -81,6 +85,7 @@ class DriverAgent:
                 "options": {"temperature": 0.4, "num_predict": 150},
             },
         )
+        seconds = perf_counter() - started_at
         try:
             decision = Decision.model_validate_json(data["message"]["content"])
         except (KeyError, ValidationError) as error:
@@ -90,7 +95,14 @@ class DriverAgent:
 
         decision.message = decision.message[:MAX_MESSAGE_LENGTH]
         if _is_repeated(decision.message, ride):
-            return fallback_decision(ride)
+            return fallback_decision(ride, "The model repeated an old message.")
+
+        decision.details = DecisionDetails(
+            options=actions,
+            seconds=seconds,
+            tokens_read=data.get("prompt_eval_count", 0),
+            tokens_written=data.get("eval_count", 0),
+        )
         return decision
 
     async def _post(self, path: str, body: dict, **request_options: float) -> dict:
@@ -106,7 +118,7 @@ class DriverAgent:
             response.raise_for_status()
             return response.json()
         except (httpx.HTTPError, ValueError) as error:
-            raise AgentError(f"Ollama is not available: {error!r}") from error
+            raise AgentError("The model is not available.") from error
 
 
 def allowed_actions(ride: Ride) -> list[Action]:
@@ -124,16 +136,54 @@ def allowed_actions(ride: Ride) -> list[Action]:
             return [Action.KEEP_DRIVING]
 
 
-def fallback_decision(ride: Ride) -> Decision:
-    """Keep the ride moving when the model is not available."""
-    action = allowed_actions(ride)[0]
+def fallback_decision(ride: Ride, reason: str) -> Decision:
+    """Keep the ride moving without the model."""
+    actions = allowed_actions(ride)
+    action = actions[0]
     messages = {
         Action.ACCEPT: "Hi! I accepted your ride.",
         Action.KEEP_DRIVING: "I'm driving now. See you soon!",
         Action.START: "Let's go!",
         Action.COMPLETE: "We're here. Have a nice day!",
     }
-    return Decision(action=action, message=messages[action])
+    return Decision(
+        action=action,
+        message=messages[action],
+        details=DecisionDetails(options=actions),
+        fallback_reason=reason,
+    )
+
+
+def describe_decision(decision: Decision, ride: Ride) -> LogEntry:
+    """Explain a decision with facts. The model does not tell us why it chose an action."""
+    outcome = None
+    match decision.action:
+        case Action.ACCEPT | Action.DECLINE:
+            outcome = "accepted" if decision.action is Action.ACCEPT else "declined"
+            text = f"{outcome.capitalize()} the ride"
+            reason = (
+                f"The pickup is {_minutes(ride.pickup_route.duration_s)} min away and "
+                f"the trip takes {_minutes(ride.trip_route.duration_s)} min."
+            )
+        case Action.KEEP_DRIVING:
+            text, reason = "Replied to the passenger", "The car is still on its way."
+        case Action.WAIT:
+            text, reason = "Waiting for the passenger", "The passenger sent a message at the pickup."
+        case Action.START:
+            text, reason = "Started the trip", "The car was at the pickup."
+        case Action.COMPLETE:
+            text, reason = "Completed the trip", "The car was at the destination."
+
+    if decision.fallback_reason:
+        reason = f"{decision.fallback_reason} A basic rule made this choice."
+    return LogEntry(
+        source=LogSource.AI,
+        text=text,
+        reason=reason,
+        outcome=outcome,
+        command=decision.action,
+        decision=decision.details,
+    )
 
 
 def _is_repeated(text: str, ride: Ride) -> bool:

@@ -5,9 +5,25 @@ from uuid import UUID
 
 from redis.exceptions import RedisError
 
-from app.agent import Action, AgentError, Decision, DriverAgent, fallback_decision
+from app.agent import (
+    Action,
+    AgentError,
+    Decision,
+    DriverAgent,
+    describe_decision,
+    fallback_decision,
+)
 from app.config import Settings
-from app.domain import Quote, RideError, Role, Session, calculate_fare_cents
+from app.domain import (
+    LogEntry,
+    LogSource,
+    Quote,
+    RideError,
+    RideStatus,
+    Role,
+    Session,
+    calculate_fare_cents,
+)
 from app.messages import (
     AcceptRide,
     AutopilotEvent,
@@ -96,7 +112,10 @@ class RideService:
     async def handle(self, session_id: UUID, role: Role, command: Command) -> None:
         async with self._store.lock(session_id):
             session = await self._load(session_id)
+            new_request = session.ride and session.ride.status is RideStatus.REQUESTED
             await self._apply(session, role, command)
+            declined = bool(new_request) and role is Role.DRIVER
+            session.add_log(_describe(role, command, session, declined))
             await self._commit(session)
             self._sync_drive(session)
             self._sync_autopilot(session)
@@ -188,14 +207,14 @@ class RideService:
             await self._agent.warm_up()
             decision = await self._agent.decide(ride, ride.motion_at(time.time(), self._speed))
         except AgentError as error:
-            await self._execute(session.id, fallback_decision(ride))
+            await self._execute(session.id, fallback_decision(ride, str(error)))
             await self._report_model_unavailable(session.id, error)
             return
 
         await self._execute(session.id, decision)
         if decision.action is Action.WAIT:
             await asyncio.sleep(PICKUP_WAIT_SECONDS)
-            await self._execute(session.id, fallback_decision(ride))
+            await self._execute(session.id, fallback_decision(ride, "The wait is over."))
 
     async def _execute(self, session_id: UUID, decision: Decision) -> None:
         async with self._store.lock(session_id):
@@ -203,9 +222,39 @@ class RideService:
             session.add_message(Role.DRIVER, decision.message)
             if command := COMMAND_BY_ACTION.get(decision.action):
                 await self._apply(session, Role.DRIVER, command)
+            session.add_log(describe_decision(decision, session.ride))
             await self._commit(session)
             self._sync_drive(session)
 
     async def _report_model_unavailable(self, session_id: UUID, error: AgentError) -> None:
-        logger.warning("Autopilot uses basic rules for session %s: %s", session_id, error)
+        logger.warning(
+            "Autopilot uses basic rules for session %s: %s %r", session_id, error, error.__cause__
+        )
         await self._store.publish(session_id, AutopilotEvent(state="model_unavailable"))
+
+
+def _describe(role: Role, command: Command, session: Session, declined: bool) -> LogEntry:
+    """Say in the log what a person did."""
+    outcome = None
+    match command:
+        case RequestRide():
+            text = f"Requested a ride to {session.ride.dropoff.name}"
+        case CancelRide() if declined:
+            text, outcome = "Declined the ride", "declined"
+        case CancelRide():
+            text = "Cancelled the ride"
+        case RateRide(stars=stars):
+            text = f"Rated the ride {stars} of 5"
+        case SetOnline(online=online):
+            text = "Went online" if online else "Went offline"
+        case SetAutopilot(enabled=enabled):
+            text = f"Turned {'on' if enabled else 'off'} Autopilot"
+        case SendMessage():
+            text = "Sent a message"
+        case AcceptRide():
+            text, outcome = "Accepted the ride", "accepted"
+        case StartTrip():
+            text = "Started the trip"
+        case CompleteTrip():
+            text = "Completed the trip"
+    return LogEntry(source=LogSource(role), text=text, outcome=outcome, command=command.type)
