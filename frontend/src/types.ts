@@ -60,6 +60,17 @@ export interface LogEntry {
   at: number
   source: LogSource
   text: string
+  reason: string
+  outcome: 'accepted' | 'declined' | null
+  command: string | null
+  ride_status: RideStatus | null
+  decision: {
+    options: string[]
+    /** Empty when a basic rule replaced the model. */
+    seconds: number | null
+    tokens_read: number
+    tokens_written: number
+  } | null
 }
 
 export interface Session {

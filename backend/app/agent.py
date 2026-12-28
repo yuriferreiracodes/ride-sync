@@ -11,7 +11,7 @@ from time import perf_counter
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
-from app.domain import Motion, Ride, RideStatus, Role
+from app.domain import DecisionDetails, LogEntry, LogSource, Motion, Ride, RideStatus, Role
 
 PERSONA = """\
 You are Marcus Reed, a friendly and calm driver in Miami.
@@ -44,15 +44,12 @@ class Action(StrEnum):
     START = "start_trip"
     COMPLETE = "complete_trip"
 
-    @property
-    def label(self) -> str:
-        return self.replace("_", " ")
-
 
 class Decision(BaseModel):
     action: Action
     message: str = Field(min_length=1)
-    log: str = ""
+    details: DecisionDetails | None = None
+    fallback_reason: str = ""
 
 
 class DriverAgent:
@@ -94,17 +91,17 @@ class DriverAgent:
         except (KeyError, ValidationError) as error:
             raise AgentError("The model gave an invalid answer.") from error
         if decision.action not in actions:
-            raise AgentError(f"The model chose {decision.action.label}, which is not allowed.")
+            raise AgentError(f"The model chose {decision.action}, which is not allowed.")
 
         decision.message = decision.message[:MAX_MESSAGE_LENGTH]
         if _is_repeated(decision.message, ride):
             return fallback_decision(ride, "The model repeated an old message.")
 
-        options = ", ".join(action.label for action in actions)
-        read, written = data.get("prompt_eval_count", 0), data.get("eval_count", 0)
-        decision.log = (
-            f"Chose: {decision.action.label}. Options: {options}. "
-            f"{seconds:.1f} s, {read} tokens read, {written} written."
+        decision.details = DecisionDetails(
+            options=actions,
+            seconds=seconds,
+            tokens_read=data.get("prompt_eval_count", 0),
+            tokens_written=data.get("eval_count", 0),
         )
         return decision
 
@@ -141,7 +138,8 @@ def allowed_actions(ride: Ride) -> list[Action]:
 
 def fallback_decision(ride: Ride, reason: str) -> Decision:
     """Keep the ride moving without the model."""
-    action = allowed_actions(ride)[0]
+    actions = allowed_actions(ride)
+    action = actions[0]
     messages = {
         Action.ACCEPT: "Hi! I accepted your ride.",
         Action.KEEP_DRIVING: "I'm driving now. See you soon!",
@@ -151,7 +149,40 @@ def fallback_decision(ride: Ride, reason: str) -> Decision:
     return Decision(
         action=action,
         message=messages[action],
-        log=f"{reason} Used the basic rule: {action.label}.",
+        details=DecisionDetails(options=actions),
+        fallback_reason=reason,
+    )
+
+
+def describe_decision(decision: Decision, ride: Ride) -> LogEntry:
+    """Explain a decision with facts. The model does not tell us why it chose an action."""
+    outcome = None
+    match decision.action:
+        case Action.ACCEPT | Action.DECLINE:
+            outcome = "accepted" if decision.action is Action.ACCEPT else "declined"
+            text = f"{outcome.capitalize()} the ride"
+            reason = (
+                f"The pickup is {_minutes(ride.pickup_route.duration_s)} min away and "
+                f"the trip takes {_minutes(ride.trip_route.duration_s)} min."
+            )
+        case Action.KEEP_DRIVING:
+            text, reason = "Replied to the passenger", "The car is still on its way."
+        case Action.WAIT:
+            text, reason = "Waiting for the passenger", "The passenger sent a message at the pickup."
+        case Action.START:
+            text, reason = "Started the trip", "The car was at the pickup."
+        case Action.COMPLETE:
+            text, reason = "Completed the trip", "The car was at the destination."
+
+    if decision.fallback_reason:
+        reason = f"{decision.fallback_reason} A basic rule made this choice."
+    return LogEntry(
+        source=LogSource.AI,
+        text=text,
+        reason=reason,
+        outcome=outcome,
+        command=decision.action,
+        decision=decision.details,
     )
 
 

@@ -1,11 +1,12 @@
 import asyncio
 
 import httpx
+import pytest
 
 from app.agent import DriverAgent
 from app.config import Settings
 from app.domain import LogSource, RideStatus, Role, Session
-from app.messages import AcceptRide, SetAutopilot
+from app.messages import AcceptRide, CancelRide, Command, SetAutopilot
 from app.service import RideService
 
 
@@ -39,13 +40,23 @@ def make_service(session: Session) -> RideService:
     return RideService(MemoryStore(session), NoRepository(), None, agent, Settings())
 
 
-async def test_log_says_what_a_person_did(requested: Session) -> None:
+@pytest.mark.parametrize(
+    ("role", "command", "text", "outcome"),
+    [
+        (Role.DRIVER, AcceptRide(type="accept_ride"), "Accepted the ride", "accepted"),
+        (Role.DRIVER, CancelRide(type="cancel_ride"), "Declined the ride", "declined"),
+        (Role.PASSENGER, CancelRide(type="cancel_ride"), "Cancelled the ride", None),
+    ],
+)
+async def test_log_says_what_a_person_did(
+    requested: Session, role: Role, command: Command, text: str, outcome: str | None
+) -> None:
     service = make_service(requested)
-    await service.handle(requested.id, Role.DRIVER, AcceptRide(type="accept_ride"))
+    await service.handle(requested.id, role, command)
     await service.close()
 
     entry = requested.log[-1]
-    assert (entry.source, entry.text) == (LogSource.DRIVER, "Accepted the ride.")
+    assert (entry.source, entry.text, entry.outcome) == (LogSource(role), text, outcome)
 
 
 async def test_log_says_when_the_ai_acts(requested: Session) -> None:
@@ -58,6 +69,6 @@ async def test_log_says_when_the_ai_acts(requested: Session) -> None:
     await service.close()
 
     assert [(entry.source, entry.text) for entry in requested.log] == [
-        (LogSource.DRIVER, "Turned on the autopilot."),
-        (LogSource.AI, "The model is not available. Used the basic rule: accept ride."),
+        (LogSource.DRIVER, "Turned on Autopilot"),
+        (LogSource.AI, "Accepted the ride"),
     ]

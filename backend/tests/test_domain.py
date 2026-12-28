@@ -2,6 +2,7 @@ import pytest
 
 from app.domain import (
     MAX_LOG_ENTRIES,
+    LogEntry,
     LogSource,
     RideError,
     RideStatus,
@@ -115,14 +116,14 @@ def test_arrivals_are_in_the_log(requested: Session) -> None:
     requested.arrive()
     requested.start_trip(now=0)
     requested.arrive()
-    assert [(entry.source, entry.text) for entry in requested.log] == [
-        (LogSource.RIDE, "The car arrived at the pickup, Home."),
-        (LogSource.RIDE, "The car arrived at the destination, Work."),
+    assert [(entry.source, entry.text, entry.ride_status) for entry in requested.log] == [
+        (LogSource.RIDE, "Arrived at Home", RideStatus.AT_PICKUP),
+        (LogSource.RIDE, "Arrived at Work", RideStatus.AT_DROPOFF),
     ]
 
 
 def test_log_keeps_only_the_newest_entries(session: Session) -> None:
     for number in range(MAX_LOG_ENTRIES + 1):
-        session.add_log(LogSource.RIDE, str(number))
+        session.add_log(LogEntry(source=LogSource.RIDE, text=str(number)))
     assert len(session.log) == MAX_LOG_ENTRIES
     assert session.log[-1].text == str(MAX_LOG_ENTRIES)

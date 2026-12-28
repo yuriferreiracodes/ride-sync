@@ -5,9 +5,25 @@ from uuid import UUID
 
 from redis.exceptions import RedisError
 
-from app.agent import Action, AgentError, Decision, DriverAgent, fallback_decision
+from app.agent import (
+    Action,
+    AgentError,
+    Decision,
+    DriverAgent,
+    describe_decision,
+    fallback_decision,
+)
 from app.config import Settings
-from app.domain import LogSource, Quote, RideError, Role, Session, calculate_fare_cents
+from app.domain import (
+    LogEntry,
+    LogSource,
+    Quote,
+    RideError,
+    RideStatus,
+    Role,
+    Session,
+    calculate_fare_cents,
+)
 from app.messages import (
     AcceptRide,
     AutopilotEvent,
@@ -96,8 +112,10 @@ class RideService:
     async def handle(self, session_id: UUID, role: Role, command: Command) -> None:
         async with self._store.lock(session_id):
             session = await self._load(session_id)
+            new_request = session.ride and session.ride.status is RideStatus.REQUESTED
             await self._apply(session, role, command)
-            session.add_log(LogSource(role), _describe(command, session))
+            declined = bool(new_request) and role is Role.DRIVER
+            session.add_log(_describe(role, command, session, declined))
             await self._commit(session)
             self._sync_drive(session)
             self._sync_autopilot(session)
@@ -202,9 +220,9 @@ class RideService:
         async with self._store.lock(session_id):
             session = await self._load(session_id)
             session.add_message(Role.DRIVER, decision.message)
-            session.add_log(LogSource.AI, decision.log)
             if command := COMMAND_BY_ACTION.get(decision.action):
                 await self._apply(session, Role.DRIVER, command)
+            session.add_log(describe_decision(decision, session.ride))
             await self._commit(session)
             self._sync_drive(session)
 
@@ -215,24 +233,28 @@ class RideService:
         await self._store.publish(session_id, AutopilotEvent(state="model_unavailable"))
 
 
-def _describe(command: Command, session: Session) -> str:
+def _describe(role: Role, command: Command, session: Session, declined: bool) -> LogEntry:
     """Say in the log what a person did."""
+    outcome = None
     match command:
         case RequestRide():
-            return f"Requested a ride to {session.ride.dropoff.name}."
+            text = f"Requested a ride to {session.ride.dropoff.name}"
+        case CancelRide() if declined:
+            text, outcome = "Declined the ride", "declined"
         case CancelRide():
-            return "Cancelled the ride."
+            text = "Cancelled the ride"
         case RateRide(stars=stars):
-            return f"Rated the ride {stars} of 5."
+            text = f"Rated the ride {stars} of 5"
         case SetOnline(online=online):
-            return "Went online." if online else "Went offline."
+            text = "Went online" if online else "Went offline"
         case SetAutopilot(enabled=enabled):
-            return f"Turned {'on' if enabled else 'off'} the autopilot."
+            text = f"Turned {'on' if enabled else 'off'} Autopilot"
         case SendMessage():
-            return "Sent a message."
+            text = "Sent a message"
         case AcceptRide():
-            return "Accepted the ride."
+            text, outcome = "Accepted the ride", "accepted"
         case StartTrip():
-            return "Started the trip."
+            text = "Started the trip"
         case CompleteTrip():
-            return "Completed the trip."
+            text = "Completed the trip"
+    return LogEntry(source=LogSource(role), text=text, outcome=outcome, command=command.type)

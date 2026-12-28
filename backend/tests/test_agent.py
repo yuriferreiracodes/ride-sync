@@ -4,7 +4,14 @@ import json
 import httpx
 import pytest
 
-from app.agent import Action, AgentError, DriverAgent, allowed_actions, fallback_decision
+from app.agent import (
+    Action,
+    AgentError,
+    DriverAgent,
+    allowed_actions,
+    describe_decision,
+    fallback_decision,
+)
 from app.domain import Role, Session
 
 
@@ -23,20 +30,26 @@ async def test_agent_returns_the_model_decision(requested: Session) -> None:
     assert (decision.action, decision.message) == (Action.DECLINE, "Sorry!")
 
 
-async def test_decision_log_has_the_facts(requested: Session) -> None:
+async def test_decision_is_described_with_facts(requested: Session) -> None:
     content = json.dumps({"action": "accept_ride", "message": "On my way!"})
     response = httpx.Response(
         200,
         json={"message": {"content": content}, "prompt_eval_count": 300, "eval_count": 40},
     )
     decision = await make_agent(response).decide(requested.ride, None)
-    assert decision.log.startswith("Chose: accept ride. Options: accept ride, decline ride. ")
-    assert decision.log.endswith(" s, 300 tokens read, 40 written.")
+    entry = describe_decision(decision, requested.ride)
+
+    assert (entry.text, entry.outcome) == ("Accepted the ride", "accepted")
+    assert entry.reason == "The pickup is 10 min away and the trip takes 10 min."
+    assert entry.decision.options == ["accept_ride", "decline_ride"]
+    assert (entry.decision.tokens_read, entry.decision.tokens_written) == (300, 40)
 
 
-def test_fallback_log_has_the_reason(requested: Session) -> None:
+def test_fallback_is_described_with_its_reason(requested: Session) -> None:
     decision = fallback_decision(requested.ride, "The model is not available.")
-    assert decision.log == "The model is not available. Used the basic rule: accept ride."
+    entry = describe_decision(decision, requested.ride)
+    assert entry.reason == "The model is not available. A basic rule made this choice."
+    assert entry.decision.seconds is None
 
 
 @pytest.mark.parametrize(

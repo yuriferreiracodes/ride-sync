@@ -1,8 +1,8 @@
-import { RotateCcw, ScrollText } from 'lucide-react'
+import { Activity, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 
+import { ActivityCenter } from '@/components/activity-center'
 import { IPHONE_HEIGHT, IPHONE_WIDTH } from '@/components/iphone'
-import { LogPanel } from '@/components/log-panel'
 import { PhoneApp } from '@/components/phone-app'
 import { Button } from '@/components/ui/button'
 import { DriverApp } from '@/features/driver/driver-app'
@@ -16,9 +16,9 @@ const LABEL_HEIGHT = 44
 const STAGE_WIDTH = IPHONE_WIDTH * 2 + PHONE_GAP
 const STAGE_HEIGHT = IPHONE_HEIGHT + LABEL_HEIGHT
 const PAGE_CHROME_HEIGHT = 116
-const PAGE_MARGIN = 48
-const LOG_WIDTH = 352
-const LOG_OPEN_MIN_WINDOW_WIDTH = 1280
+const ACTIVITY_MIN_WIDTH = 272
+const ACTIVITY_MAX_WIDTH = 360
+const ACTIVITY_MARGIN = 16
 
 function createSession() {
   const id = crypto.randomUUID()
@@ -30,7 +30,11 @@ export function App() {
   const [sessionId, setSessionId] = useState(
     () => sessionStorage.getItem(SESSION_KEY) ?? createSession(),
   )
-  const [logOpen, setLogOpen] = useState(() => window.innerWidth >= LOG_OPEN_MIN_WINDOW_WIDTH)
+  const scale = useStageScale(STAGE_WIDTH, STAGE_HEIGHT, PAGE_CHROME_HEIGHT)
+  // Start open only when the panel does not cover a phone.
+  const [activityOpen, setActivityOpen] = useState(
+    () => (window.innerWidth - STAGE_WIDTH * scale) / 2 >= ACTIVITY_MIN_WIDTH + ACTIVITY_MARGIN,
+  )
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -43,11 +47,11 @@ export function App() {
           <Button
             variant="outline"
             size="sm"
-            aria-expanded={logOpen}
-            onClick={() => setLogOpen(!logOpen)}
+            aria-expanded={activityOpen}
+            onClick={() => setActivityOpen(!activityOpen)}
           >
-            <ScrollText className="size-4" />
-            Log
+            <Activity className="size-4" />
+            Activity
           </Button>
           <Button variant="outline" size="sm" onClick={() => setSessionId(createSession())}>
             <RotateCcw className="size-4" />
@@ -56,7 +60,12 @@ export function App() {
         </div>
       </header>
 
-      <RideStage key={sessionId} sessionId={sessionId} logOpen={logOpen} />
+      <RideStage
+        key={sessionId}
+        sessionId={sessionId}
+        scale={scale}
+        activityOpen={activityOpen}
+      />
 
       <footer className="flex h-11 shrink-0 items-center justify-center text-xs text-muted-foreground">
         <p>
@@ -78,22 +87,25 @@ export function App() {
   )
 }
 
-function RideStage({ sessionId, logOpen }: { sessionId: string; logOpen: boolean }) {
+interface RideStageProps {
+  sessionId: string
+  scale: number
+  activityOpen: boolean
+}
+
+function RideStage({ sessionId, scale, activityOpen }: RideStageProps) {
   const passenger = useRideSession(sessionId, 'passenger')
   const driver = useRideSession(sessionId, 'driver')
-  const logWidth = logOpen ? LOG_WIDTH : 0
-  const scale = useStageScale(
-    STAGE_WIDTH,
-    STAGE_HEIGHT,
-    PAGE_MARGIN + logWidth,
-    PAGE_CHROME_HEIGHT,
-  )
+  const sideSpace = `(100vw - ${STAGE_WIDTH * scale}px) / 2 - ${ACTIVITY_MARGIN * 2}px`
 
   return (
-    <main
-      className="relative flex flex-1 items-center justify-center"
-      style={{ paddingRight: logWidth }}
-    >
+    <main className="relative flex flex-1 items-center justify-center">
+      {activityOpen && (
+        <ActivityCenter
+          log={passenger.session?.log}
+          width={`clamp(${ACTIVITY_MIN_WIDTH}px, ${sideSpace}, ${ACTIVITY_MAX_WIDTH}px)`}
+        />
+      )}
       <div style={{ width: STAGE_WIDTH * scale, height: STAGE_HEIGHT * scale }}>
         <div
           className="flex origin-top-left"
@@ -103,9 +115,6 @@ function RideStage({ sessionId, logOpen }: { sessionId: string; logOpen: boolean
           <PhoneApp rideSession={driver} label="Driver" Screen={DriverApp} />
         </div>
       </div>
-      {logOpen && (
-        <LogPanel log={passenger.session?.log} className="absolute inset-y-0 right-8 w-80" />
-      )}
     </main>
   )
 }

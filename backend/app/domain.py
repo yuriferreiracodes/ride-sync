@@ -2,7 +2,7 @@
 
 from enum import StrEnum
 from time import time
-from typing import Self
+from typing import Literal, Self
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
@@ -141,10 +141,24 @@ class LogSource(StrEnum):
     RIDE = "ride"
 
 
+class DecisionDetails(BaseModel):
+    """Technical facts about one AI decision. A basic rule has no time or tokens."""
+
+    options: list[str]
+    seconds: float | None = None
+    tokens_read: int = 0
+    tokens_written: int = 0
+
+
 class LogEntry(BaseModel):
     at: float = Field(default_factory=time)
     source: LogSource
     text: str
+    reason: str = ""
+    outcome: Literal["accepted", "declined"] | None = None
+    command: str | None = None
+    ride_status: RideStatus | None = None
+    decision: DecisionDetails | None = None
 
 
 class Session(BaseModel):
@@ -192,13 +206,11 @@ class Session(BaseModel):
         self.driver.location, self.driver.heading = locate_along(ride.active_route.path, 1.0)
         if ride.status is RideStatus.TO_PICKUP:
             ride.status = RideStatus.AT_PICKUP
-            self.add_log(LogSource.RIDE, f"The car arrived at the pickup, {ride.pickup.name}.")
+            self._log_arrival(ride.pickup, "This is the pickup.")
         else:
             ride.status = RideStatus.AT_DROPOFF
             self.passenger_place = ride.dropoff
-            self.add_log(
-                LogSource.RIDE, f"The car arrived at the destination, {ride.dropoff.name}."
-            )
+            self._log_arrival(ride.dropoff, "This is the destination.")
         ride.moving_since = None
 
     def complete_trip(self) -> None:
@@ -227,12 +239,17 @@ class Session(BaseModel):
             raise RideError("The chat is closed.")
         self.ride.messages.append(ChatMessage(sender=sender, text=text))
 
-    def add_log(self, source: LogSource, text: str) -> None:
-        self.log = [*self.log, LogEntry(source=source, text=text)][-MAX_LOG_ENTRIES:]
+    def add_log(self, entry: LogEntry) -> None:
+        entry.ride_status = self.ride.status if self.ride else None
+        self.log = [*self.log, entry][-MAX_LOG_ENTRIES:]
 
     def ensure_no_active_ride(self) -> None:
         if self.ride and self.ride.status not in FINISHED:
             raise RideError("You already have an active ride.")
+
+    def _log_arrival(self, place: Place, reason: str) -> None:
+        text = f"Arrived at {place.name}"
+        self.add_log(LogEntry(source=LogSource.RIDE, text=text, reason=reason))
 
     def _ride_in(self, *allowed: RideStatus) -> Ride:
         if self.ride is None or self.ride.status not in allowed:
